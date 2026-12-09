@@ -1,0 +1,23 @@
+Reparador de camaras BM Pro 2 - componentes de terceros
+=========================================================
+
+El programa es un solo .exe que lleva dentro estos componentes y los extrae en
+%LOCALAPPDATA%\ReparadorV821 al usarse:
+
+- xfel 1.4.0 (comunicacion USB con el chip en modo FEL)
+  Licencia MIT. Copyright (c) xboot.org (Jianjun Jiang y colaboradores).
+  Codigo fuente: https://github.com/xboot/xfel
+
+- libusb-1.0 (libusb-1.0.dll, usada por xfel)
+  Licencia GNU LGPL 2.1 o posterior. Codigo fuente: https://github.com/libusb/libusb
+  La DLL se extrae como archivo separado y puede reemplazarse por otra version compatible.
+
+- Android Debug Bridge (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll), de Android SDK Platform-Tools
+  Licencia Apache 2.0. Avisos completos en adb_NOTICE.txt.
+  Codigo fuente: https://android.googlesource.com/platform/packages/modules/adb
+
+- Driver USB del modo FEL: archivo .inf que usa el driver WinUSB incluido en Windows
+  (winusb.sys de Microsoft); no incluye binarios de driver propios.
+
+- Imagenes de firmware de la camara (v0.1.5): se usan solo como referencia para
+  comparar y corregir la memoria de la camara.

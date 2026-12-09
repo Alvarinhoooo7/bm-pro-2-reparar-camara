@@ -1,4 +1,4 @@
-// Reparador / Protector de camaras V821 (firmware DY_TX_BM188B v0.1.5)
+﻿// Reparador / Protector de camaras V821 (firmware DY_TX_BM188B v0.1.5)
 // - Diagnostica la flash SPI por USB (FEL, via xfel) contra el firmware original.
 // - Repara bloques con bits perdidos sin tocar 'private' (emparejamiento).
 // - Instala la auto-reparacion: copia de kernel+riscv0 en extend_backup y
@@ -31,12 +31,84 @@ namespace ReparadorV821
         public static bool Flag(string name) { return Array.IndexOf(Args, name) >= 0; }
 
         [STAThread]
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
             Args = args;
+            // Proceso elevado (UAC) que instala el driver WinUSB del modo FEL; sin ventana.
+            if (Flag("--instalar-driver")) return DriverInstaller.Run(Arg("--out"));
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ Driver WinUSB para FEL (sin Zadig)
+    // Recursos embebidos: camara_fel.inf/.cat/.cer (herramienta\driver_fel, ver crear_driver.ps1).
+    // El .cat esta firmado con un certificado propio cuya clave privada se destruyo al crearlo; aqui se
+    // instala su parte publica en Raiz y Editores de confianza del equipo (como hace Zadig) y luego el
+    // driver, forzado sobre la camara si esta conectada (reemplaza p. ej. el de PhoenixSuit).
+    static class DriverInstaller
+    {
+        public const string HWID = "USB\\VID_1F3A&PID_EFE8";
+
+        [System.Runtime.InteropServices.DllImport("newdev.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr hwnd, string hardwareId, string fullInfPath, uint flags, out bool reboot);
+
+        [System.Runtime.InteropServices.DllImport("setupapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool SetupCopyOEMInf(string src, string mediaLoc, int mediaType, int copyStyle,
+            StringBuilder dest, int destSize, IntPtr reqSize, IntPtr destComponent);
+
+        const uint INSTALLFLAG_FORCE = 0x1, INSTALLFLAG_NONINTERACTIVE = 0x4;
+        const int ERROR_NO_SUCH_DEVINST = unchecked((int)0xE000020B);
+
+        public static int Run(string logPath)
+        {
+            var log = new StringBuilder();
+            int rc = 1;
+            try
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "ReparadorV821_driver_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                Directory.CreateDirectory(dir);
+                foreach (string n in new[] { "camara_fel.inf", "camara_fel.cat", "camara_fel.cer" })
+                    File.WriteAllBytes(Path.Combine(dir, n), Res.Bytes(n));
+                string inf = Path.Combine(dir, "camara_fel.inf");
+
+                var cert = new System.Security.Cryptography.X509Certificates.X509Certificate2(Res.Bytes("camara_fel.cer"));
+                foreach (var sn in new[] { System.Security.Cryptography.X509Certificates.StoreName.Root,
+                                           System.Security.Cryptography.X509Certificates.StoreName.TrustedPublisher })
+                {
+                    var st = new System.Security.Cryptography.X509Certificates.X509Store(sn, System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine);
+                    st.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+                    st.Add(cert);
+                    st.Close();
+                }
+                log.AppendLine("Certificado del driver instalado (" + cert.Thumbprint + ")");
+
+                bool reboot;
+                if (UpdateDriverForPlugAndPlayDevices(IntPtr.Zero, HWID, inf, INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE, out reboot))
+                {
+                    log.AppendLine("Driver WinUSB instalado en la camara conectada" + (reboot ? " (Windows pide reiniciar)" : ""));
+                    rc = 0;
+                }
+                else
+                {
+                    int err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    if (err == ERROR_NO_SUCH_DEVINST)
+                    {
+                        // camara no conectada en FEL: se deja el driver en el almacen de Windows
+                        var dest = new StringBuilder(260);
+                        if (SetupCopyOEMInf(inf, null, 1 /*SPOST_PATH*/, 0, dest, dest.Capacity, IntPtr.Zero, IntPtr.Zero))
+                        { log.AppendLine("Driver preinstalado (" + dest + "); se usara al conectar la camara en modo FEL"); rc = 0; }
+                        else log.AppendLine("SetupCopyOEMInf fallo: error 0x" + System.Runtime.InteropServices.Marshal.GetLastWin32Error().ToString("X8"));
+                    }
+                    else log.AppendLine("UpdateDriverForPlugAndPlayDevices fallo: error 0x" + err.ToString("X8"));
+                }
+                try { Directory.Delete(dir, true); } catch { }
+            }
+            catch (Exception ex) { log.AppendLine("ERROR: " + ex.Message); }
+            if (logPath != null) try { File.WriteAllText(logPath, log.ToString()); } catch { }
+            return rc;
         }
     }
 
@@ -569,6 +641,302 @@ namespace ReparadorV821
 
         public MainForm()
         {
+#if PUBLICO
+            BuildPublicUi();
+#else
+            BuildFullUi();
+#endif
+            btnDiag.Click += (s, e) => StartJob(false, 0);
+            btnRepair.Click += (s, e) => { if (Publico) PublicButton(); else StartJob(true, 0); };
+            btnSimK.Click += (s, e) => StartJob(false, 1);
+            btnSimR.Click += (s, e) => StartJob(false, 2);
+            btnDriver.Click += (s, e) => InstallDriver();
+            btnRestore.Click += (s, e) => RestoreDriver();
+            btnFolder.Click += (s, e) => { Directory.CreateDirectory(outRoot); Process.Start("explorer.exe", "\"" + outRoot + "\""); };
+
+            Load += (s, e) => Init();
+            FormClosing += (s, e) =>
+            {
+                if (busy && e.CloseReason == CloseReason.UserClosing && !autoMode &&
+                    MessageBox.Show(this, "Se esta trabajando con la camara. Si cierras ahora puede quedar a medias.\n\nCerrar de todas formas?",
+                        Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    e.Cancel = true;
+            };
+            FormClosed += (s, e) =>
+            {
+                if (devTimer != null) devTimer.Dispose();
+                try { string o; if (adbIo != null) Proc.Run(adbIo.Exe, "kill-server", 5000, out o); } catch { }
+            };
+        }
+
+#if PUBLICO
+        static readonly bool Publico = true;
+#else
+        static readonly bool Publico = false;
+#endif
+
+        // ---------------------------------------------------------- interfaz simple (version para compartir)
+        Label lblTitle, lblInstr;
+        Button btnDetails;
+        enum Dev { None, Adb, Fel, FelNoDriver }
+        Dev devState = Dev.None;
+        bool pendingAdbPhase;     // reparada por FEL: falta la pasada por ADB (se lanza sola)
+        int retries;              // reintentos automaticos por ADB (camara que se reinicia sola)
+        bool pendingRetry;
+        bool finished;            // ultimo trabajo termino bien: no relanzar solo
+        const int MAX_RETRIES = 6;
+        enum Outcome { None, OkAdb, OkFel, Healthy, Abort, VerifyFail, Error }
+        Outcome outcome;
+        string lastError;
+        bool lastWasAdb;
+
+        void BuildPublicUi()
+        {
+            Text = "Reparador de cámaras BM Pro 2";
+            Font = new Font("Segoe UI", 11f);
+            ClientSize = new Size(860, 640);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.White;
+
+            lblTitle = new Label { Left = 16, Top = 12, Width = 828, Height = 40, Font = new Font("Segoe UI", 20f, FontStyle.Bold), Text = "Reparador de cámaras BM Pro 2", ForeColor = Color.FromArgb(0x20, 0x30, 0x50) };
+            lblDevice = new Label { Left = 16, Top = 60, Width = 828, Height = 44, Font = new Font("Segoe UI", 14f, FontStyle.Bold), Text = "Buscando cámara...", TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0), BackColor = Color.FromArgb(0xEE, 0xEE, 0xEE) };
+            lblInstr = new Label { Left = 16, Top = 114, Width = 828, Height = 250, Font = new Font("Segoe UI", 12f), Text = "" };
+            btnRepair = new Button { Left = 16, Top = 372, Width = 828, Height = 72, Font = new Font("Segoe UI", 18f, FontStyle.Bold), Text = "REPARAR CÁMARA", FlatStyle = FlatStyle.Flat, Enabled = false };
+            btnRepair.FlatAppearance.BorderSize = 0;
+            bar = new ProgressBar { Left = 16, Top = 454, Width = 828, Height = 22, Minimum = 0, Maximum = 100 };
+            lblStatus = new Label { Left = 16, Top = 482, Width = 828, Height = 92, Font = new Font("Segoe UI", 13f, FontStyle.Bold), Text = "" };
+            btnDetails = new Button { Left = 16, Top = 590, Width = 220, Height = 36, Text = "Ver detalles técnicos", Font = new Font("Segoe UI", 9.5f) };
+            btnFolder = new Button { Left = 244, Top = 590, Width = 220, Height = 36, Text = "Abrir carpeta de registros", Font = new Font("Segoe UI", 9.5f) };
+            var lblVer = new Label { Left = 480, Top = 598, Width = 364, Height = 24, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.Gray, TextAlign = ContentAlignment.MiddleRight, Text = "Cámara V821 - firmware v0.1.5" };
+            txt = new TextBox { Left = 16, Top = 640, Width = 828, Height = 300, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), BackColor = Color.White, Visible = false };
+            btnDetails.Click += (s, e) =>
+            {
+                txt.Visible = !txt.Visible;
+                ClientSize = new Size(860, txt.Visible ? 952 : 640);
+                btnDetails.Text = txt.Visible ? "Ocultar detalles técnicos" : "Ver detalles técnicos";
+            };
+
+            // controles de la version completa: existen (los usa el resto del codigo) pero no se muestran
+            btnDiag = new Button(); btnDriver = new Button(); btnRestore = new Button();
+            btnSimK = new Button(); btnSimR = new Button(); chkTest = new CheckBox();
+
+            Controls.AddRange(new Control[] { lblTitle, lblDevice, lblInstr, btnRepair, bar, lblStatus, btnDetails, btnFolder, lblVer, txt });
+            UpdatePublicUi();
+        }
+
+        const string INSTR_FEL =
+            "Si pasa 1 minuto y no aparece (cámara muerta), ponla en MODO RECUPERACIÓN:\n" +
+            "   a. Desconecta el cable USB de la cámara.\n" +
+            "   b. Vuelve a conectarlo y, enseguida (en los primeros 3 segundos), pulsa el botón\n" +
+            "       de la cámara 5 VECES SEGUIDAS: pulsar y soltar, rápido. No lo dejes apretado.\n" +
+            "   c. Si arriba no aparece \"modo recuperación\", repite desde el paso a.";
+
+        void UpdatePublicUi()
+        {
+            if (!Publico || lblInstr == null) return;
+            string dev, ins, btn = "REPARAR CÁMARA";
+            Color back, btnCol = Color.FromArgb(0x2E, 0x9E, 0x4F);
+            bool en = false;
+            if (busy)
+            {
+                dev = "Trabajando... NO desconectes la cámara";
+                back = Color.FromArgb(0xFF, 0xF4, 0xCC);
+                ins = "Espera a que termine. Puede tardar de 1 a 3 minutos.\n\nNo desconectes el cable ni cierres el programa.";
+                btn = "TRABAJANDO...";
+            }
+            else if (pendingAdbPhase && devState != Dev.Adb && !pendingRetry)
+            {
+                dev = devState == Dev.None ? "Esperando que la cámara arranque..." : "Cámara todavía en modo recuperación";
+                back = Color.FromArgb(0xDC, 0xE8, 0xFA);
+                ins = "PASO 2 de 2 (falta poco):\n\n" +
+                      "1. Desconecta el cable USB de la cámara.\n" +
+                      "2. Espera 5 segundos y vuelve a conectarlo SIN tocar ningún botón.\n" +
+                      "3. Espera: cuando la cámara arranque (unos 30 segundos) el programa termina solo.\n\n" +
+                      "(Si la cámara tiene interruptor, apágala y enciéndela en lugar de desconectar.)";
+                // si vuelve a quedar en modo recuperacion se deja reparar otra vez por FEL
+                en = devState == Dev.Fel;
+            }
+            else if (devState == Dev.Adb)
+            {
+                dev = "Cámara detectada";
+                back = Color.FromArgb(0xD8, 0xF3, 0xDF);
+                if (pendingAdbPhase || pendingRetry)
+                    ins = "Cámara detectada: el programa continúa solo en unos segundos...";
+                else if (finished)
+                    ins = "Esta cámara ya quedó lista. Puedes desconectarla.\n\nPara reparar otra cámara: desconecta esta y conecta la siguiente.";
+                else
+                    ins = "Pulsa el botón verde REPARAR CÁMARA.\n\nTarda menos de 1 minuto. No desconectes la cámara hasta que termine.";
+                en = !finished;
+            }
+            else if (devState == Dev.Fel)
+            {
+                dev = "Cámara detectada en modo recuperación";
+                back = Color.FromArgb(0xD8, 0xF3, 0xDF);
+                ins = "Pulsa el botón verde REPARAR CÁMARA.\n\nTarda de 1 a 2 minutos. No desconectes la cámara hasta que termine.";
+                en = true;
+            }
+            else if (devState == Dev.FelNoDriver)
+            {
+                dev = "Cámara detectada en modo recuperación";
+                back = Color.FromArgb(0xFF, 0xE8, 0xCC);
+                ins = "Falta un driver (solo hace falta la primera vez en este PC).\n\n" +
+                      "1. Pulsa el botón naranja INSTALAR DRIVER.\n" +
+                      "2. Windows preguntará si permites que el programa haga cambios: responde SÍ.\n" +
+                      "3. Espera unos segundos: arriba debe decir \"modo recuperación\" y el botón se pone verde.";
+                btn = "INSTALAR DRIVER (solo la primera vez)";
+                btnCol = Color.FromArgb(0xE0, 0x7B, 0x1A);
+                en = true;
+            }
+            else
+            {
+                dev = "Cámara no conectada";
+                back = Color.FromArgb(0xEE, 0xEE, 0xEE);
+                if (pendingRetry)
+                    ins = string.Format("La cámara se reinició durante la reparación (pasa con algunas cámaras dañadas).\n\n" +
+                          "DÉJALA CONECTADA: el programa reintenta solo cuando vuelva a aparecer (intento {0} de {1}).", retries + 1, MAX_RETRIES + 1);
+                else
+                    ins = "1. Conecta la cámara a este PC con un cable USB (de datos, no solo de carga).\n" +
+                          "2. No toques ningún botón de la cámara.\n" +
+                          "3. Espera unos 30 segundos hasta que arriba diga \"Cámara detectada\".\n\n" + INSTR_FEL;
+            }
+            lblDevice.Text = dev;
+            lblDevice.BackColor = back;
+            lblInstr.Text = ins;
+            btnRepair.Text = btn;
+            btnRepair.Enabled = en && !busy;
+            btnRepair.BackColor = btnRepair.Enabled ? btnCol : Color.FromArgb(0xCC, 0xCC, 0xCC);
+            btnRepair.ForeColor = Color.White;
+        }
+
+        void PublicButton()
+        {
+            if (busy) return;
+            if (devState == Dev.FelNoDriver) { InstallDriverAuto(); return; }
+            retries = 0; pendingRetry = false; finished = false;
+            StartJob(true, 0);
+        }
+
+        // Llamado en el hilo de la interfaz cada vez que se consulta el USB
+        void OnDevice(Dev d)
+        {
+            Dev prev = devState;
+            devState = d;
+            if (!Publico) return;
+            if (d == Dev.None && prev != Dev.None && finished && !pendingAdbPhase) { finished = false; lblStatus.Text = ""; }
+            if (!busy && d == Dev.Adb && (pendingAdbPhase || pendingRetry))
+            {
+                pendingRetry = false;
+                finished = false;
+                StartJob(true, 0);
+                return;
+            }
+            UpdatePublicUi();
+        }
+
+        // Resultado de un trabajo (hilo de la interfaz): mensajes simples y reintentos automaticos
+        void AfterJob()
+        {
+            if (!Publico) return;
+            Color green = Color.FromArgb(0x1E, 0x7E, 0x34), red = Color.FromArgb(0xC0, 0x20, 0x20), blue = Color.FromArgb(0x1F, 0x4E, 0x9A);
+            string err = lastError ?? "";
+            bool transient = (lastWasAdb || retries > 0 || pendingAdbPhase) && (outcome == Outcome.VerifyFail || (outcome == Outcome.Error &&
+                             !err.Contains("camaras por ADB") && !err.Contains("no parece esta camara")));
+            switch (outcome)
+            {
+                case Outcome.OkAdb:
+                case Outcome.Healthy:
+                    pendingAdbPhase = false; pendingRetry = false; finished = true;
+                    lblStatus.ForeColor = green;
+                    lblStatus.Text = "LISTO: cámara reparada y protegida.\nYa puedes desconectarla y usarla normalmente.";
+                    break;
+                case Outcome.OkFel:
+                    pendingAdbPhase = true; finished = true;
+                    lblStatus.ForeColor = blue;
+                    lblStatus.Text = "Paso 1 de 2 hecho. Sigue las instrucciones de arriba (PASO 2).";
+                    break;
+                case Outcome.Abort:
+                    pendingAdbPhase = false; pendingRetry = false;
+                    lblStatus.ForeColor = red;
+                    lblStatus.Text = "Esta cámara tiene un software distinto: NO se modificó nada.\nEste programa no puede repararla.";
+                    break;
+                default:
+                    if (transient && retries < MAX_RETRIES)
+                    {
+                        retries++;
+                        pendingRetry = true;
+                        lblStatus.ForeColor = blue;
+                        lblStatus.Text = "Se perdió la conexión con la cámara. Déjala conectada: se reintenta solo.";
+                    }
+                    else
+                    {
+                        pendingRetry = false;
+                        lblStatus.ForeColor = red;
+                        lblStatus.Text = err.Contains("camaras por ADB") ? "Hay más de una cámara conectada: deja solo una y pulsa REPARAR otra vez."
+                            : err.Contains("No se encuentra la camara") ? "No se encontró la cámara. Revisa el cable y vuelve a pulsar REPARAR cuando arriba diga \"Cámara detectada\"."
+                            : "No se pudo terminar. Prueba con otro cable USB u otro puerto del PC y pulsa REPARAR otra vez.\n(Si sigue fallando, envía la \"carpeta de registros\" a quien te pasó el programa.)";
+                    }
+                    break;
+            }
+            UpdatePublicUi();
+        }
+
+        // Instala el driver WinUSB del modo FEL lanzando este mismo .exe con permisos de administrador
+        void InstallDriverAuto()
+        {
+            string logp = Path.Combine(binDir, "driver_instalacion.log");
+            try { File.Delete(logp); } catch { }
+            int rc;
+            try
+            {
+                var psi = new ProcessStartInfo(Application.ExecutablePath, "--instalar-driver --out \"" + logp + "\"");
+                psi.Verb = "runas";
+                psi.UseShellExecute = true;
+                UseWaitCursor = true;
+                using (var p = Process.Start(psi)) { p.WaitForExit(); rc = p.ExitCode; }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                UseWaitCursor = false;
+                MessageBox.Show(this, "No se instaló el driver: cuando Windows pregunte si permites cambios hay que responder SÍ.\n\nPulsa INSTALAR DRIVER otra vez.",
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            UseWaitCursor = false;
+            Log("Instalacion del driver FEL (codigo " + rc + "):");
+            if (File.Exists(logp)) foreach (string line in File.ReadAllLines(logp)) Log("  " + line);
+            if (rc == 0)
+            {
+                lblStatus.ForeColor = Color.FromArgb(0x1E, 0x7E, 0x34);
+                lblStatus.Text = "Driver instalado. Si en unos segundos el botón no se pone verde, desconecta la cámara y repite el modo recuperación.";
+            }
+            else
+            {
+                lblStatus.ForeColor = Color.FromArgb(0xC0, 0x20, 0x20);
+                lblStatus.Text = "No se pudo instalar el driver. Pulsa \"Ver detalles técnicos\" para ver el motivo.";
+            }
+        }
+
+        void Demo(string st)
+        {
+            switch (st)
+            {
+                case "adb": devState = Dev.Adb; break;
+                case "fel": devState = Dev.Fel; break;
+                case "sindriver": devState = Dev.FelNoDriver; break;
+                case "paso2": devState = Dev.None; outcome = Outcome.OkFel; AfterJob(); break;
+                case "listo": devState = Dev.Adb; outcome = Outcome.OkAdb; AfterJob(); break;
+                case "reintento": devState = Dev.None; lastWasAdb = true; outcome = Outcome.Error; lastError = "Fallo la lectura por ADB"; AfterJob(); break;
+                case "trabajando":
+                    devState = Dev.Adb; busy = true; bar.Value = 45; lblStatus.ForeColor = SystemColors.ControlText;
+                    lblStatus.Text = "Leyendo kernel (boot)..."; break;
+            }
+            UpdatePublicUi();
+        }
+
+        void BuildFullUi()
+        {
             Text = "Reparador camaras V821 - firmware v0.1.5";
             ClientSize = new Size(1000, 700);
             MinimumSize = new Size(900, 600);
@@ -599,21 +967,6 @@ namespace ReparadorV821
             txt.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
 
             Controls.AddRange(new Control[] { lblDevice, btnDiag, btnRepair, btnDriver, btnRestore, btnFolder, chkTest, btnSimK, btnSimR, bar, lblStatus, txt });
-
-            btnDiag.Click += (s, e) => StartJob(false, 0);
-            btnRepair.Click += (s, e) => StartJob(true, 0);
-            btnSimK.Click += (s, e) => StartJob(false, 1);
-            btnSimR.Click += (s, e) => StartJob(false, 2);
-            btnDriver.Click += (s, e) => InstallDriver();
-            btnRestore.Click += (s, e) => RestoreDriver();
-            btnFolder.Click += (s, e) => { Directory.CreateDirectory(outRoot); Process.Start("explorer.exe", "\"" + outRoot + "\""); };
-
-            Load += (s, e) => Init();
-            FormClosed += (s, e) =>
-            {
-                if (devTimer != null) devTimer.Dispose();
-                try { string o; if (adbIo != null) Proc.Run(adbIo.Exe, "kill-server", 5000, out o); } catch { }
-            };
         }
 
         Button Btn(string t, int x, int y, int w)
@@ -657,6 +1010,8 @@ namespace ReparadorV821
                 Close();
                 return;
             }
+            if (Publico) Log("Registros y respaldos en: " + outRoot);
+            else {
             Log("COMO USAR");
             Log("  CAMARA QUE ARRANCA (lo normal, para instalar la proteccion):");
             Log("    1. Conectar la camara al PC por USB y dejar que encienda normal (sin botones).");
@@ -668,6 +1023,9 @@ namespace ReparadorV821
             Log("  Nunca se toca 'private' (emparejamiento con el monitor). Se respalda en el PC.");
             Log("  Registros y respaldos en: " + outRoot);
             Log("");
+            }
+            // --demo <estado>: muestra un estado fijo de la version simple (capturas para el instructivo)
+            if (Publico && Program.Arg("--demo") != null) { Demo(Program.Arg("--demo")); return; }
             devTimer = new System.Threading.Timer(_ => PollDevice(), null, 300, 2000);
 
             string auto = Program.Arg("--auto");
@@ -686,6 +1044,7 @@ namespace ReparadorV821
         {
             if (busy) return;
             string txtDev; Color col;
+            Dev d = Dev.None;
             try
             {
                 string svc = null; bool found = false, adb = false;
@@ -699,13 +1058,22 @@ namespace ReparadorV821
                     }
                 using (var s = new ManagementObjectSearcher("SELECT DeviceID FROM Win32_PnPEntity WHERE DeviceID LIKE 'USB\\\\VID_1F3A&PID_0000%'"))
                     foreach (ManagementObject mo in s.Get()) adb = true;
-                if (adb) { txtDev = "Camara encendida conectada por ADB - lista"; col = Color.Green; }
+                if (adb) { txtDev = "Camara encendida conectada por ADB - lista"; col = Color.Green; d = Dev.Adb; }
                 else if (!found) { txtDev = "Camara no conectada (o todavia arrancando: esperar ~20 s)"; col = Color.Gray; }
-                else if (svc != null && svc.Equals("WinUSB", StringComparison.OrdinalIgnoreCase)) { txtDev = "Camara en modo FEL detectada (driver WinUSB) - lista"; col = Color.Green; }
-                else { txtDev = "Camara detectada pero con driver '" + svc + "': usar 'Instalar driver USB'"; col = Color.DarkOrange; }
+                else if (svc != null && svc.Equals("WinUSB", StringComparison.OrdinalIgnoreCase)) { txtDev = "Camara en modo FEL detectada (driver WinUSB) - lista"; col = Color.Green; d = Dev.Fel; }
+                else { txtDev = "Camara detectada pero con driver '" + svc + "': usar 'Instalar driver USB'"; col = Color.DarkOrange; d = Dev.FelNoDriver; }
             }
             catch (Exception ex) { txtDev = "No se pudo consultar USB: " + ex.Message; col = Color.Gray; }
-            try { BeginInvoke((Action)(() => { lblDevice.Text = txtDev; lblDevice.ForeColor = col; })); } catch { }
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (busy) return;
+                    if (!Publico) { lblDevice.Text = txtDev; lblDevice.ForeColor = col; }
+                    OnDevice(d);
+                }));
+            }
+            catch { }
         }
 
         // ---------------------------------------------------------- log / estado
@@ -737,9 +1105,11 @@ namespace ReparadorV821
             busy = b;
             foreach (Control c in new Control[] { btnDiag, btnRepair, btnDriver, btnRestore, btnSimK, btnSimR, chkTest }) c.Enabled = !b;
             UseWaitCursor = b;
+            UpdatePublicUi();
         }
         void Banner(string s, bool ok)
         {
+            if (Publico) return;     // la version simple muestra sus propios mensajes (AfterJob)
             if (InvokeRequired) { BeginInvoke((Action<string, bool>)Banner, s, ok); return; }
             lblStatus.Text = s;
             lblStatus.ForeColor = ok ? Color.Green : Color.Red;
@@ -759,16 +1129,25 @@ namespace ReparadorV821
                 ") para probar la auto-reparacion.\nUsar solo en la placa de prueba. Continuar?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
             lblStatus.ForeColor = SystemColors.ControlText;
+            outcome = Outcome.None; lastError = null; io = null;
+            if (Publico) lblStatus.Text = retries > 0 ? "Reintentando (intento " + (retries + 1) + ")..." : "";
             SetBusy(true);
             var th = new Thread(() =>
             {
                 try { Job(write, simulate, test); }
-                catch (Exception ex) { Log(""); Log("ERROR: " + ex.Message); Banner("ERROR: " + ex.Message, false); }
+                catch (Exception ex)
+                {
+                    outcome = Outcome.Error; lastError = ex.Message;
+                    Log(""); Log("ERROR: " + ex.Message);
+                    if (!Publico) Banner("ERROR: " + ex.Message, false);
+                }
                 finally
                 {
+                    lastWasAdb = io != null && io == adbIo;
                     lock (logLock) { if (logFile != null) { logFile.Dispose(); logFile = null; } }
                     Progress(100);
                     SetBusy(false);
+                    try { BeginInvoke((Action)AfterJob); } catch { }
                     if (autoMode)
                         BeginInvoke((Action)(() =>
                         {
@@ -958,6 +1337,7 @@ namespace ReparadorV821
                 Log("");
                 Log("NO SE ESCRIBE NADA: la flash no coincide con el firmware v0.1.5 (demasiados bloques distintos).");
                 Log("Puede ser otra version de firmware u otro modelo. Revisar a mano.");
+                outcome = Outcome.Abort;
                 Banner("Firmware distinto: no se modifico nada", false);
                 return;
             }
@@ -969,6 +1349,7 @@ namespace ReparadorV821
                 Log("");
                 bool allOk = damaged == 0 && bakChk.Bits == 0 && envSame && (io != adbIo || (scriptOk && afxOk));
                 Log(allOk ? "Camara sana y protegida." + (io == xfel ? " (Falta revisar el script Linux por ADB.)" : "") : "Para corregir/proteger usar 'Reparar y proteger'.");
+                outcome = allOk ? Outcome.Healthy : Outcome.None;
                 Banner(allOk ? "Camara sana y protegida" : damaged > 0 ? "Camara con " + damaged + " bit(s) danados: usar 'Reparar y proteger'" : "Camara sana, falta instalar la proteccion", allOk);
                 return;
             }
@@ -1068,6 +1449,7 @@ namespace ReparadorV821
             {
                 Log("");
                 Log("LISTO: camara reparada y protegida (U-Boot + script Linux + afx). Se puede desconectar.");
+                outcome = Outcome.OkAdb;
                 Banner("LISTO: camara reparada y protegida (" + damaged + " bit(s) corregidos)", true);
             }
             else if (okAll)
@@ -1076,11 +1458,13 @@ namespace ReparadorV821
                 Log("LISTO por FEL: flash reparada + copia + env. Desconectar y dejar arrancar la camara.");
                 Log("FALTA la parte Linux: con la camara ya encendida, conectarla normal (sin boton) y");
                 Log("volver a pulsar 'Reparar y proteger' (modo ADB) para instalar el script.");
+                outcome = Outcome.OkFel;
                 Banner("Reparada por FEL. Falta conectarla encendida (ADB) para terminar la proteccion", true);
             }
             else
             {
                 Log("La verificacion fallo: volver a ejecutar 'Reparar y proteger'.");
+                outcome = Outcome.VerifyFail;
                 Banner("Verificacion fallo: repetir", false);
             }
         }
@@ -1171,7 +1555,7 @@ namespace ReparadorV821
             File.WriteAllText(ps1,
                 "$ErrorActionPreference='Continue'\r\n" +
                 "Start-Transcript -Path '" + logp + "' -Force | Out-Null\r\n" +
-                "$infs = Get-ChildItem \"$env:windir\\INF\\oem*.inf\" | Where-Object { $t = Get-Content $_.FullName -Raw; ($t -match 'VID_1F3A&PID_EFE8') -and ($t -match 'libwdi|zadig') }\r\n" +
+                "$infs = Get-ChildItem \"$env:windir\\INF\\oem*.inf\" | Where-Object { $t = Get-Content $_.FullName -Raw; ($t -match 'VID_1F3A&PID_EFE8') -and ($t -match 'libwdi|zadig|ReparadorV821') }\r\n" +
                 "if (-not $infs) { Write-Output 'No hay driver de Zadig para 1F3A:EFE8' }\r\n" +
                 "foreach ($i in $infs) { Write-Output ('Quitando ' + $i.Name); pnputil /delete-driver $i.Name /uninstall /force }\r\n" +
                 "pnputil /scan-devices\r\n" +

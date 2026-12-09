@@ -1,0 +1,43 @@
+; Driver WinUSB para la camara V821 en modo FEL (USB 1F3A:EFE8), para xfel/libusb.
+; Usa el winusb.sys de Windows (no trae binarios propios). El catalogo camara_fel.cat lo
+; genera y firma crear_driver.ps1 con un certificado propio cuya clave privada se destruye.
+; "ReparadorV821" en el fabricante permite que "Restaurar driver de PhoenixSuit" lo encuentre.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGUID   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %ManufacturerName%
+CatalogFile = camara_fel.cat
+DriverVer   = 12/03/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64,NTx86,NTarm64
+
+[Standard.NTamd64]
+%DeviceName% = USB_Install, USB\VID_1F3A&PID_EFE8
+
+[Standard.NTx86]
+%DeviceName% = USB_Install, USB\VID_1F3A&PID_EFE8
+
+[Standard.NTarm64]
+%DeviceName% = USB_Install, USB\VID_1F3A&PID_EFE8
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{7675d298-94b4-4e30-8cc3-ab388fa07ddc}"
+
+[Strings]
+ManufacturerName = "ReparadorV821 (WinUSB)"
+DeviceName       = "Camara V821 en modo FEL (reparacion)"
