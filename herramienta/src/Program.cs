@@ -21,7 +21,7 @@ namespace ReparadorV821
 {
     static class Program
     {
-        // Argumentos ocultos para pruebas: --xfel <exe>  --auto diag|repair|simk|simr  --test  --out <log>
+        // Argumentos ocultos para pruebas: --xfel <exe>  --auto diag|repair|simk|simr|audio|audiofab  --test  --out <log>
         public static string[] Args = new string[0];
         public static string Arg(string name)
         {
@@ -143,6 +143,12 @@ namespace ReparadorV821
     static class Fw
     {
         public const uint BLOCK = 0x10000;
+        // uboot (mtd0): BOOT0 0x0-0xB000 + datos PROPIOS de cada camara 0xB000-0xC000 (6 bytes distintos entre
+        // camaras, calibracion de DRAM: nunca se tocan) + boot_package 0xC000-0x3C000 (= boot_package_nor.fex) +
+        // GPT 0x3C000-0x50000. Referencia uboot_ref.bin = placa de prueba, igual a otra camara fuera de la zona propia.
+        // Si U-Boot pierde un bit, BOOT0 no lo puede descomprimir y la camara no arranca ni entra en FEL por boton
+        // (FEL forzado por hardware, ver FIX_BM\uart\README.md); si es BOOT0, el BROM entra solo en FEL.
+        public const uint UBOOT = 0x0, UBOOT_PART = 0x50000, UBOOT_OWN = 0xB000, UBOOT_OWN_END = 0xC000;
         public const uint PRIVATE = 0x50000;
         public const uint ENV = 0x60000, ENV_LEN = 0x10000;
         public const uint BOOT = 0x70000, BOOT_PART = 0x2B0000;
@@ -162,11 +168,20 @@ namespace ReparadorV821
         public const int FAULT_BOOT_OFF = 0xFBD14;
         public const byte FAULT_MASK = 0x40;
 
-        public static byte[] Boot, Riscv, Rootfs, Usr, EnvOrig;
+        public static byte[] Boot, Riscv, Rootfs, Usr, EnvOrig, Uboot;
 
         static readonly string[,] Golden = {
             { "boot.fex", "75ca6eb5" }, { "amp_rv0.fex", "ba77b129" },
-            { "rootfs_nor.fex", "dff95cd2" }, { "usr.fex", "bb034641" }, { "env.fex", "4a86a71e" } };
+            { "rootfs_nor.fex", "dff95cd2" }, { "usr.fex", "bb034641" }, { "env.fex", "4a86a71e" },
+            { "uboot_ref.bin", "17505c62" } };
+
+        // lo que deberia haber en uboot: la referencia, con la zona propia de ESTA camara tal cual esta
+        public static byte[] UbootWant(byte[] actual)
+        {
+            byte[] w = (byte[])Uboot.Clone();
+            Buffer.BlockCopy(actual, (int)UBOOT_OWN, w, (int)UBOOT_OWN, (int)(UBOOT_OWN_END - UBOOT_OWN));
+            return w;
+        }
 
         public static void Load()
         {
@@ -182,6 +197,7 @@ namespace ReparadorV821
                     case "rootfs_nor.fex": Rootfs = d; break;
                     case "usr.fex": Usr = d; break;
                     case "env.fex": EnvOrig = d; break;
+                    case "uboot_ref.bin": Uboot = d; break;
                 }
             }
         }
@@ -353,6 +369,45 @@ namespace ReparadorV821
         }
     }
 
+    // ------------------------------------------------------------------ Mejora de audio (v1)
+    // Cambia 2 archivos de configuracion de la app (lindipcam) en /usr/etc. /usr tiene un overlay escribible
+    // (jffs2 rootfs_data): la copia modificada queda ahi y NO se toca ninguna particion fija (ni las que vigila
+    // la auto-reparacion). Para volver a fabrica basta borrar la copia del overlay.
+    // Se parte SIEMPRE del archivo de fabrica (md5 conocido) y el resultado se compara con el md5 esperado.
+    // Cambios (probados en camara 2c000c71c7044991f91, 2026-12-09; ver FIX_BM\audio\README.md):
+    //   lindipc.ini: enable_ns = 0 (sin supresion de ruido), mic_agc 1,3,15 -> 1,3,20, volume_hw tope 26 -> 31
+    //   lindmix.ini: DAC_VOLUME 152 -> 160 (valor nominal del codec en el DTB)
+    static class Audio
+    {
+        public const string IPC = "/usr/etc/lindipc.ini", MIX = "/usr/etc/lindmix.ini";
+        public const string IPC_FAB = "417283d44ece02f35abe75dd1000fde2", MIX_FAB = "911166692bb54632bb9f55c947e20d27";
+        public const string IPC_V1 = "bf516bbd6faebb88ab000861354cdaba", MIX_V1 = "0bbc59c6a7e52881c11f931bb6e89ea8";
+        static readonly Encoding Latin1 = Encoding.GetEncoding(28591);   // ida y vuelta byte a byte
+
+        public static byte[] PatchIpc(byte[] fab)
+        {
+            string t = Latin1.GetString(fab);
+            t = Replace(t, @"^\[bbcam_dev\]\n", "[bbcam_dev]\nenable_ns           = 0             ; reparacion_v1: sin supresion de ruido (cortaba sonidos suaves)\n");
+            t = Replace(t, @"^volume_hw\s*=\s*0,13,15,17,19,21,23,26.*$", "volume_hw           = 0,13,17,21,23,26,28,31   ; reparacion_v1: tope 31 (antes 26)");
+            t = Replace(t, @"^mic_agc\s*=\s*1,3,15", "mic_agc             = 1,3,20");
+            return Latin1.GetBytes(t);
+        }
+
+        public static byte[] PatchMix(byte[] fab)
+        {
+            return Latin1.GetBytes(Replace(Latin1.GetString(fab), @"^DAC_VOLUME = 152;", "DAC_VOLUME = 160;"));
+        }
+
+        // reemplaza exactamente UNA coincidencia (si hay 0 o varias, el archivo no es el esperado)
+        static string Replace(string t, string pattern, string repl)
+        {
+            var re = new Regex(pattern, RegexOptions.Multiline);
+            int n = re.Matches(t).Count;
+            if (n != 1) throw new Exception("Configuracion de audio inesperada (" + n + " coincidencias de " + pattern + ")");
+            return re.Replace(t, repl.Replace("$", "$$"), 1);
+        }
+    }
+
     // ------------------------------------------------------------------ acceso a la flash (FEL o ADB)
     interface IFlash
     {
@@ -396,7 +451,7 @@ namespace ReparadorV821
 
         // particion -> (mtdblock, direccion absoluta, tamano)
         static readonly uint[,] Parts = {
-            { 1, 0x050000, 0x010000 }, { 2, 0x060000, 0x010000 }, { 3, 0x070000, 0x2B0000 },
+            { 0, 0x000000, 0x050000 }, { 1, 0x050000, 0x010000 }, { 2, 0x060000, 0x010000 }, { 3, 0x070000, 0x2B0000 },
             { 4, 0x320000, 0x090000 }, { 5, 0x3B0000, 0x360000 }, { 6, 0x710000, 0x410000 },
             { 7, 0xB20000, 0x410000 } };
 
@@ -617,7 +672,7 @@ namespace ReparadorV821
     class MainForm : Form
     {
         Label lblDevice, lblStatus;
-        Button btnDiag, btnRepair, btnDriver, btnRestore, btnSimK, btnSimR, btnFolder;
+        Button btnDiag, btnRepair, btnDriver, btnRestore, btnSimK, btnSimR, btnFolder, btnAudio, btnAudioFab;
         CheckBox chkTest;
         ProgressBar bar;
         TextBox txt;
@@ -648,6 +703,8 @@ namespace ReparadorV821
 #endif
             btnDiag.Click += (s, e) => StartJob(false, 0);
             btnRepair.Click += (s, e) => { if (Publico) PublicButton(); else StartJob(true, 0); };
+            btnAudio.Click += (s, e) => StartAudio(false);
+            btnAudioFab.Click += (s, e) => StartAudio(true);
             btnSimK.Click += (s, e) => StartJob(false, 1);
             btnSimR.Click += (s, e) => StartJob(false, 2);
             btnDriver.Click += (s, e) => InstallDriver();
@@ -685,8 +742,9 @@ namespace ReparadorV821
         bool pendingRetry;
         bool finished;            // ultimo trabajo termino bien: no relanzar solo
         const int MAX_RETRIES = 6;
-        enum Outcome { None, OkAdb, OkFel, Healthy, Abort, VerifyFail, Error }
+        enum Outcome { None, OkAdb, OkFel, Healthy, Abort, VerifyFail, Error, AudioOk, AudioFab, AudioAlready }
         Outcome outcome;
+        bool audioJob;            // el trabajo en curso / ultimo es "mejorar audio" (no reparacion)
         string lastError;
         bool lastWasAdb;
 
@@ -705,24 +763,27 @@ namespace ReparadorV821
             lblInstr = new Label { Left = 16, Top = 114, Width = 828, Height = 250, Font = new Font("Segoe UI", 12f), Text = "" };
             btnRepair = new Button { Left = 16, Top = 372, Width = 828, Height = 72, Font = new Font("Segoe UI", 18f, FontStyle.Bold), Text = "REPARAR CÁMARA", FlatStyle = FlatStyle.Flat, Enabled = false };
             btnRepair.FlatAppearance.BorderSize = 0;
-            bar = new ProgressBar { Left = 16, Top = 454, Width = 828, Height = 22, Minimum = 0, Maximum = 100 };
-            lblStatus = new Label { Left = 16, Top = 482, Width = 828, Height = 92, Font = new Font("Segoe UI", 13f, FontStyle.Bold), Text = "" };
-            btnDetails = new Button { Left = 16, Top = 590, Width = 220, Height = 36, Text = "Ver detalles técnicos", Font = new Font("Segoe UI", 9.5f) };
-            btnFolder = new Button { Left = 244, Top = 590, Width = 220, Height = 36, Text = "Abrir carpeta de registros", Font = new Font("Segoe UI", 9.5f) };
-            var lblVer = new Label { Left = 480, Top = 598, Width = 364, Height = 24, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.Gray, TextAlign = ContentAlignment.MiddleRight, Text = "Cámara V821 - firmware v0.1.5" };
-            txt = new TextBox { Left = 16, Top = 640, Width = 828, Height = 300, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), BackColor = Color.White, Visible = false };
+            btnAudio = new Button { Left = 16, Top = 452, Width = 828, Height = 46, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold), Text = "MEJORAR AUDIO  (más volumen y menos cortes)", FlatStyle = FlatStyle.Flat, Enabled = false };
+            btnAudio.FlatAppearance.BorderSize = 0;
+            bar = new ProgressBar { Left = 16, Top = 508, Width = 828, Height = 22, Minimum = 0, Maximum = 100 };
+            lblStatus = new Label { Left = 16, Top = 536, Width = 828, Height = 92, Font = new Font("Segoe UI", 13f, FontStyle.Bold), Text = "" };
+            btnDetails = new Button { Left = 16, Top = 644, Width = 220, Height = 36, Text = "Ver detalles técnicos", Font = new Font("Segoe UI", 9.5f) };
+            btnFolder = new Button { Left = 244, Top = 644, Width = 220, Height = 36, Text = "Abrir carpeta de registros", Font = new Font("Segoe UI", 9.5f) };
+            var lblVer = new Label { Left = 480, Top = 652, Width = 364, Height = 24, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.Gray, TextAlign = ContentAlignment.MiddleRight, Text = "Cámara V821 - firmware v0.1.5" };
+            txt = new TextBox { Left = 16, Top = 694, Width = 828, Height = 300, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), BackColor = Color.White, Visible = false };
+            ClientSize = new Size(860, 694);
             btnDetails.Click += (s, e) =>
             {
                 txt.Visible = !txt.Visible;
-                ClientSize = new Size(860, txt.Visible ? 952 : 640);
+                ClientSize = new Size(860, txt.Visible ? 1006 : 694);
                 btnDetails.Text = txt.Visible ? "Ocultar detalles técnicos" : "Ver detalles técnicos";
             };
 
             // controles de la version completa: existen (los usa el resto del codigo) pero no se muestran
             btnDiag = new Button(); btnDriver = new Button(); btnRestore = new Button();
-            btnSimK = new Button(); btnSimR = new Button(); chkTest = new CheckBox();
+            btnSimK = new Button(); btnSimR = new Button(); chkTest = new CheckBox(); btnAudioFab = new Button();
 
-            Controls.AddRange(new Control[] { lblTitle, lblDevice, lblInstr, btnRepair, bar, lblStatus, btnDetails, btnFolder, lblVer, txt });
+            Controls.AddRange(new Control[] { lblTitle, lblDevice, lblInstr, btnRepair, btnAudio, bar, lblStatus, btnDetails, btnFolder, lblVer, txt });
             UpdatePublicUi();
         }
 
@@ -765,9 +826,11 @@ namespace ReparadorV821
                 if (pendingAdbPhase || pendingRetry)
                     ins = "Cámara detectada: el programa continúa solo en unos segundos...";
                 else if (finished)
-                    ins = "Esta cámara ya quedó lista. Puedes desconectarla.\n\nPara reparar otra cámara: desconecta esta y conecta la siguiente.";
+                    ins = "Esta cámara ya quedó lista. Puedes desconectarla.\n\nPara reparar otra cámara: desconecta esta y conecta la siguiente.\n\n" +
+                          "Si el sonido se oye bajo o entrecortado, pulsa el botón azul MEJORAR AUDIO.";
                 else
-                    ins = "Pulsa el botón verde REPARAR CÁMARA.\n\nTarda menos de 1 minuto. No desconectes la cámara hasta que termine.";
+                    ins = "Pulsa el botón verde REPARAR CÁMARA.\n\nTarda menos de 1 minuto. No desconectes la cámara hasta que termine.\n\n" +
+                          "Si la cámara funciona pero el sonido se oye bajo o entrecortado, pulsa el botón azul MEJORAR AUDIO.";
                 en = !finished;
             }
             else if (devState == Dev.Fel)
@@ -808,6 +871,10 @@ namespace ReparadorV821
             btnRepair.Enabled = en && !busy;
             btnRepair.BackColor = btnRepair.Enabled ? btnCol : Color.FromArgb(0xCC, 0xCC, 0xCC);
             btnRepair.ForeColor = Color.White;
+            // mejorar audio: solo con la camara encendida (ADB) y sin una reparacion a medias
+            btnAudio.Enabled = !busy && devState == Dev.Adb && !pendingAdbPhase && !pendingRetry;
+            btnAudio.BackColor = btnAudio.Enabled ? Color.FromArgb(0x1F, 0x6F, 0xC0) : Color.FromArgb(0xDD, 0xDD, 0xDD);
+            btnAudio.ForeColor = Color.White;
         }
 
         void PublicButton()
@@ -841,6 +908,20 @@ namespace ReparadorV821
             if (!Publico) return;
             Color green = Color.FromArgb(0x1E, 0x7E, 0x34), red = Color.FromArgb(0xC0, 0x20, 0x20), blue = Color.FromArgb(0x1F, 0x4E, 0x9A);
             string err = lastError ?? "";
+            if (audioJob)
+            {
+                // sin reintentos automaticos: un error aqui NUNCA debe lanzar una reparacion
+                lblStatus.ForeColor = outcome == Outcome.AudioOk || outcome == Outcome.AudioFab || outcome == Outcome.AudioAlready ? green : red;
+                lblStatus.Text =
+                    outcome == Outcome.AudioOk ? "LISTO: audio mejorado. La cámara se reinicia sola (unos 20 segundos).\nDespués ya puedes desconectarla." :
+                    outcome == Outcome.AudioFab ? "LISTO: audio de fábrica restaurado. La cámara se reinicia sola." :
+                    outcome == Outcome.AudioAlready ? "Esta cámara ya tenía el audio mejorado: no se cambió nada." :
+                    outcome == Outcome.Abort ? "Esta cámara tiene una configuración distinta: NO se modificó nada." :
+                    err.Contains("camaras por ADB") ? "Hay más de una cámara conectada: deja solo una y vuelve a intentarlo." :
+                    "No se pudo terminar de mejorar el audio. Revisa el cable y vuelve a pulsar MEJORAR AUDIO\n(es seguro repetirlo).";
+                UpdatePublicUi();
+                return;
+            }
             bool transient = (lastWasAdb || retries > 0 || pendingAdbPhase) && (outcome == Outcome.VerifyFail || (outcome == Outcome.Error &&
                              !err.Contains("camaras por ADB") && !err.Contains("no parece esta camara")));
             switch (outcome)
@@ -946,12 +1027,15 @@ namespace ReparadorV821
             lblDevice = new Label { Left = 12, Top = 10, Width = 970, Height = 26, Font = new Font("Segoe UI", 11f, FontStyle.Bold), Text = "Buscando camara..." };
             lblDevice.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
 
-            btnDiag = Btn("1. Diagnosticar\n(solo lectura)", 12, 44, 170);
-            btnRepair = Btn("2. Reparar y\nproteger", 190, 44, 170);
+            btnDiag = Btn("1. Diagnosticar\n(solo lectura)", 12, 44, 140);
+            btnRepair = Btn("2. Reparar y\nproteger", 158, 44, 140);
             btnRepair.BackColor = Color.FromArgb(0xD9, 0xF2, 0xD9);
-            btnDriver = Btn("Instalar driver USB\n(Zadig, 1 vez por PC)", 400, 44, 180);
-            btnRestore = Btn("Restaurar driver\nde PhoenixSuit", 588, 44, 160);
-            btnFolder = Btn("Abrir carpeta\nde registros", 756, 44, 130);
+            btnAudio = Btn("Mejorar\naudio (ADB)", 312, 44, 110);
+            btnAudio.BackColor = Color.FromArgb(0xD9, 0xE6, 0xF7);
+            btnAudioFab = Btn("Audio de\nfabrica", 428, 44, 90);
+            btnDriver = Btn("Instalar driver USB\n(Zadig, 1 vez por PC)", 532, 44, 170);
+            btnRestore = Btn("Restaurar driver\nde PhoenixSuit", 708, 44, 140);
+            btnFolder = Btn("Abrir carpeta\nde registros", 854, 44, 130);
 
             chkTest = new CheckBox { Left = 12, Top = 100, Width = 560, Text = "Modo prueba: U-Boot espera 2 s (consola UART) y se habilita simular fallas" };
             btnSimK = Btn("Simular falla kernel", 580, 96, 160); btnSimK.Height = 30; btnSimK.Visible = false;
@@ -966,7 +1050,7 @@ namespace ReparadorV821
             txt = new TextBox { Left = 12, Top = 178, Width = 976, Height = 510, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9.5f), BackColor = Color.White };
             txt.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
 
-            Controls.AddRange(new Control[] { lblDevice, btnDiag, btnRepair, btnDriver, btnRestore, btnFolder, chkTest, btnSimK, btnSimR, bar, lblStatus, txt });
+            Controls.AddRange(new Control[] { lblDevice, btnDiag, btnRepair, btnAudio, btnAudioFab, btnDriver, btnRestore, btnFolder, chkTest, btnSimK, btnSimR, bar, lblStatus, txt });
         }
 
         Button Btn(string t, int x, int y, int w)
@@ -1033,6 +1117,7 @@ namespace ReparadorV821
             {
                 chkTest.Checked = Program.Flag("--test");
                 autoMode = true;
+                if (auto == "audio" || auto == "audiofab") { StartAudio(auto == "audiofab"); return; }
                 int sim = auto == "simk" ? 1 : auto == "simr" ? 2 : 0;
                 StartJob(auto == "repair", sim);
             }
@@ -1103,7 +1188,7 @@ namespace ReparadorV821
         {
             if (InvokeRequired) { BeginInvoke((Action<bool>)SetBusy, b); return; }
             busy = b;
-            foreach (Control c in new Control[] { btnDiag, btnRepair, btnDriver, btnRestore, btnSimK, btnSimR, chkTest }) c.Enabled = !b;
+            foreach (Control c in new Control[] { btnDiag, btnRepair, btnDriver, btnRestore, btnSimK, btnSimR, chkTest, btnAudio, btnAudioFab }) c.Enabled = !b;
             UseWaitCursor = b;
             UpdatePublicUi();
         }
@@ -1128,13 +1213,30 @@ namespace ReparadorV821
                 MessageBox.Show(this, "Esto DANA a proposito 1 bit de la flash (" + (simulate == 1 ? "kernel, el mismo bit de la falla real" : "riscv0") +
                 ") para probar la auto-reparacion.\nUsar solo en la placa de prueba. Continuar?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
+            audioJob = false;
+            if (Publico) lblStatus.Text = retries > 0 ? "Reintentando (intento " + (retries + 1) + ")..." : "";
+            RunWorker(() => Job(write, simulate, test));
+        }
+
+        void StartAudio(bool fabrica)
+        {
+            if (busy) return;
+            if (fabrica && !autoMode && MessageBox.Show(this, "Vuelve el audio de la cámara a la configuración de fábrica (quita la mejora) y la reinicia. ¿Continuar?",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            audioJob = true;
+            if (Publico) lblStatus.Text = "";
+            RunWorker(() => AudioJob(fabrica));
+        }
+
+        void RunWorker(Action work)
+        {
             lblStatus.ForeColor = SystemColors.ControlText;
             outcome = Outcome.None; lastError = null; io = null;
-            if (Publico) lblStatus.Text = retries > 0 ? "Reintentando (intento " + (retries + 1) + ")..." : "";
             SetBusy(true);
             var th = new Thread(() =>
             {
-                try { Job(write, simulate, test); }
+                try { work(); }
                 catch (Exception ex)
                 {
                     outcome = Outcome.Error; lastError = ex.Message;
@@ -1162,6 +1264,94 @@ namespace ReparadorV821
         }
 
         string F(string name) { return Path.Combine(sessionDir, name); }
+
+        // ---------------------------------------------------------- mejorar audio (solo ADB, ver clase Audio)
+        string RemoteMd5(string path)
+        {
+            Match m = Regex.Match(adbIo.Shell("md5sum " + path + " 2>/dev/null", 20000), "^([0-9a-f]{32})");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        void AudioJob(bool fabrica)
+        {
+            string titulo = fabrica ? "AUDIO DE FABRICA" : "MEJORAR AUDIO";
+            Log("==================================================================");
+            Log(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + titulo);
+            Status("Conectando con la cámara...", 5);
+            List<string> devs = adbIo.Devices();
+            if (devs.Count > 1) throw new Exception("Hay " + devs.Count + " camaras por ADB: conectar solo una.");
+            if (devs.Count == 0) throw new Exception("No se encuentra la camara encendida (ADB). Conectarla y esperar ~30 s.");
+            io = adbIo;
+            string cmd = adbIo.Shell("cat /proc/cmdline", 20000);
+            if (!cmd.Contains("partitions=private@mtdblock1:env@mtdblock2:boot@mtdblock3:riscv0@mtdblock4"))
+                throw new Exception("El dispositivo ADB no parece esta camara (tabla de particiones distinta).");
+            Match mid = Regex.Match(cmd, "androidboot.serialno=([0-9a-zA-Z]+)");
+            string id = mid.Success ? mid.Groups[1].Value : devs[0];
+            sessionDir = Path.Combine(outRoot, DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + id.Substring(0, Math.Min(16, id.Length)) + "_audio");
+            Directory.CreateDirectory(sessionDir);
+            lock (logLock)
+            {
+                logFile = new StreamWriter(F("registro.txt"), true, Encoding.UTF8);
+                logFile.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + titulo + "  serie " + id);
+            }
+            Log("Serie: " + id);
+
+            // /usr debe tener el overlay escribible (ahi queda la copia; las particiones fijas no se tocan)
+            if (!Regex.IsMatch(adbIo.Shell("cat /proc/mounts", 20000), @"overlay /usr overlay rw"))
+            { outcome = Outcome.Abort; Log("/usr no tiene overlay escribible: no se modifica nada."); Banner("Configuracion distinta: no se modifico nada", false); return; }
+
+            string ipcNow = RemoteMd5(Audio.IPC), mixNow = RemoteMd5(Audio.MIX);
+            Log("lindipc.ini md5 " + ipcNow + (ipcNow == Audio.IPC_FAB ? " (fabrica)" : ipcNow == Audio.IPC_V1 ? " (audio mejorado v1)" : " (DESCONOCIDO)"));
+            Log("lindmix.ini md5 " + mixNow + (mixNow == Audio.MIX_FAB ? " (fabrica)" : mixNow == Audio.MIX_V1 ? " (audio mejorado v1)" : " (DESCONOCIDO)"));
+            bool ipcKnown = ipcNow == Audio.IPC_FAB || ipcNow == Audio.IPC_V1, mixKnown = mixNow == Audio.MIX_FAB || mixNow == Audio.MIX_V1;
+            if (!ipcKnown || !mixKnown)
+            { outcome = Outcome.Abort; Log("Archivos de audio distintos a los conocidos (otra version de software): no se modifica nada."); Banner("Configuracion distinta: no se modifico nada", false); return; }
+
+            if (fabrica)
+            {
+                if (ipcNow == Audio.IPC_FAB && mixNow == Audio.MIX_FAB) { outcome = Outcome.AudioFab; Log("Ya tenia el audio de fabrica: nada que hacer."); Banner("Ya tenia el audio de fabrica", true); return; }
+                Status("Quitando la mejora de audio...", 50);
+                // borrar la copia del overlay deja a la vista el archivo original del squashfs (tras reiniciar)
+                adbIo.Shell("rm -f /overlay/upper/usr/etc/lindipc.ini /overlay/upper/usr/etc/lindmix.ini; sync", 20000);
+                string left = adbIo.Shell("ls /overlay/upper/usr/etc/ 2>/dev/null", 20000);
+                if (left.Contains("lindipc.ini") || left.Contains("lindmix.ini")) throw new Exception("No se pudieron borrar las copias del overlay: " + left);
+                Log("Copias del overlay borradas. Reiniciando la camara...");
+                adbIo.Shell("sync; reboot", 10000);
+                outcome = Outcome.AudioFab;
+                Banner("Audio de fabrica restaurado; la camara se reinicia", true);
+                return;
+            }
+
+            if (ipcNow == Audio.IPC_V1 && mixNow == Audio.MIX_V1) { outcome = Outcome.AudioAlready; Log("Ya tenia el audio mejorado: nada que hacer."); Banner("Ya tenia el audio mejorado", true); return; }
+
+            var files = new[] {
+                new { Path = Audio.IPC, Name = "lindipc.ini", Now = ipcNow, Fab = Audio.IPC_FAB, V1 = Audio.IPC_V1, Mix = false },
+                new { Path = Audio.MIX, Name = "lindmix.ini", Now = mixNow, Fab = Audio.MIX_FAB, V1 = Audio.MIX_V1, Mix = true } };
+            int pct = 20;
+            foreach (var f in files)
+            {
+                if (f.Now == f.V1) { Log("  " + f.Name + ": ya mejorado"); continue; }
+                Status("Mejorando audio (" + f.Name + ")...", pct); pct += 30;
+                string fab = F(f.Name + ".fabrica"), nuevo = F(f.Name);
+                string o;
+                if (!adbIo.Run("pull " + f.Path + " \"" + fab + "\"", 60000, out o)) throw new Exception("No se pudo leer " + f.Path + ": " + o);
+                byte[] orig = File.ReadAllBytes(fab);
+                if (Md5(orig) != f.Fab) throw new Exception(f.Name + " leido con md5 inesperado " + Md5(orig));
+                byte[] patched = f.Mix ? Audio.PatchMix(orig) : Audio.PatchIpc(orig);
+                if (Md5(patched) != f.V1) throw new Exception(f.Name + ": el resultado no es el esperado (" + Md5(patched) + ")");
+                File.WriteAllBytes(nuevo, patched);
+                if (!adbIo.Run("push \"" + nuevo + "\" /tmp/au_x", 60000, out o)) throw new Exception("No se pudo enviar " + f.Name + ": " + o);
+                adbIo.Shell("cp /tmp/au_x " + f.Path + "; rm -f /tmp/au_x; sync", 30000);
+                string now = RemoteMd5(f.Path);
+                if (now != f.V1) throw new Exception(f.Name + " no quedo bien escrito (md5 " + now + ")");
+                Log("  " + f.Name + ": mejorado y verificado (" + now + ")");
+            }
+            Log("Reiniciando la camara para que la app lea la nueva configuracion...");
+            Status("Reiniciando la cámara...", 95);
+            adbIo.Shell("sync; reboot", 10000);
+            outcome = Outcome.AudioOk;
+            Banner("Audio mejorado; la camara se reinicia (~20 s)", true);
+        }
 
         void Job(bool write, int simulate, bool test)
         {
@@ -1240,6 +1430,8 @@ namespace ReparadorV821
             Status("Leyendo private (respaldo)...", 5);
             byte[] priv = io.Read(Fw.PRIVATE, Fw.BLOCK, F("private_respaldo.bin"));
             Log("private respaldado en la carpeta del registro (" + priv.Length + " bytes)");
+            Status("Leyendo uboot...", 6);
+            byte[] uboot = io.Read(Fw.UBOOT, Fw.UBOOT_PART, F("uboot_antes.bin"));
             Status("Leyendo env...", 8);
             byte[] env = io.Read(Fw.ENV, Fw.ENV_LEN, F("env_antes.bin"));
             Status("Leyendo kernel (boot)...", 12);
@@ -1261,6 +1453,7 @@ namespace ReparadorV821
             Buffer.BlockCopy(Fw.Riscv, 0, rvWant, 0, Fw.RISCV_IMG);   // la cola de la particion se deja como esta
             byte[] bootWant = Fw.Padded(Fw.Boot, (int)Fw.BOOT_PART);
             var regions = new List<RegionCheck>();
+            regions.Add(RegionCheck.Compare("uboot", Fw.UBOOT, uboot, Fw.UbootWant(uboot)));
             regions.Add(RegionCheck.Compare("boot", Fw.BOOT, boot, bootWant));
             regions.Add(RegionCheck.Compare("riscv0", Fw.RISCV, rv, rvWant));
             regions.Add(RegionCheck.Compare("rootfs", Fw.ROOTFS, rootfs, Fw.Padded(Fw.Rootfs, (int)Fw.ROOTFS_USED)));

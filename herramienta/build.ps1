@@ -5,6 +5,7 @@
 #        un solo boton, instrucciones paso a paso, driver FEL automatico (sin Zadig), sin modo prueba
 # Necesita, relativo a la raiz del repo (no se suben a GitHub, ver README):
 #   firmware\v0.1.5_extraido\   boot.fex amp_rv0.fex rootfs_nor.fex usr.fex env.fex
+#                               uboot_ref.bin (particion uboot de la placa de prueba; ver Fw.UBOOT en Program.cs)
 #   vendor\xfel-windows-v1.4.0\ xfel.exe libusb-1.0.dll Drivers\zadig-2.9.exe
 #   vendor\platform-tools\      adb.exe AdbWinApi.dll AdbWinUsbApi.dll
 #   herramienta\afx\afx         compilado con zig (ver README, seccion afx)
@@ -28,6 +29,7 @@ $files = @(
   "$fw\rootfs_nor.fex,rootfs_nor.fex",
   "$fw\usr.fex,usr.fex",
   "$fw\env.fex,env.fex",
+  "$fw\uboot_ref.bin,uboot_ref.bin",
   "$pt\adb.exe,adb.exe",
   "$pt\AdbWinApi.dll,AdbWinApi.dll",
   "$pt\AdbWinUsbApi.dll,AdbWinUsbApi.dll",

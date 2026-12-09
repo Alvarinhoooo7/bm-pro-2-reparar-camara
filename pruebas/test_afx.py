@@ -133,6 +133,17 @@ guardar(protegida)
 rc, out = afx('-v', 'refresh', '300')
 caso('refresh 300 bloques: datos identicos', rc == 0 and cargar() == protegida, out)
 
+# afx 2: el refresco tambien recorre uboot (los 5 bloques), pero nunca private ni env
+rc, out = afx('-n', 'refresh', '300')
+caso('refresh incluye uboot 0-4 (y no private/env)',
+     rc == 0 and all(f'escribiria uboot bloque {b}' in out for b in range(5))
+     and 'escribiria private' not in out and 'escribiria env' not in out, out)
+
+# uboot con 1 bit perdido NO se refresca (se omite hasta que repair lo corrija)
+img = bytearray(protegida); img[PART['uboot'] + 0x18B80] |= 0x04; guardar(img)   # el bit real de 2026-12-09
+rc, out = afx('-n', 'refresh', '300')
+caso('refresh omite uboot danado', 'escribiria uboot bloque 1' not in out and 'uboot 1 no esta sano' in out, out)
+
 print(f'\n{ok_total} OK, {len(fallos)} fallas')
 shutil.rmtree(tmp, ignore_errors=True)
 sys.exit(1 if fallos else 0)

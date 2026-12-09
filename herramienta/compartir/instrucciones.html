@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Cómo reparar tu cámara BM Pro 2</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 13pt; line-height: 1.45; color: #1d2433; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 4px; color: #1f3a66; }
+  .sub { font-size: 13pt; color: #555; margin: 0 0 18px; }
+  h2 { font-size: 18pt; color: #fff; background: #1f3a66; padding: 8px 14px; border-radius: 8px; margin: 26px 0 12px; break-after: avoid; }
+  h2.b { background: #c2611a; }
+  h2.c { background: #5a4fa0; }
+  h2.d { background: #555; }
+  h3 { font-size: 14pt; margin: 18px 0 6px; break-after: avoid; }
+  .step { display: flex; gap: 14px; margin: 12px 0; break-inside: avoid; }
+  .num { flex: 0 0 38px; height: 38px; border-radius: 50%; background: #2e9e4f; color: #fff; font-weight: 700; font-size: 17pt;
+         display: flex; align-items: center; justify-content: center; }
+  .b .num, .num.o { background: #e07b1a; }
+  .num.p { background: #5a4fa0; }
+  .txt { flex: 1; }
+  .shot { display: block; width: 56%; margin: 8px 0 4px; border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,.15); }
+  .box { border-radius: 10px; padding: 12px 16px; margin: 12px 0; break-inside: avoid; }
+  .ok { background: #e4f6e9; border: 2px solid #2e9e4f; }
+  .warn { background: #fff4d6; border: 2px solid #e0a800; }
+  .bad { background: #fde6e6; border: 2px solid #c02020; }
+  .need { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 4px; }
+  .need div { flex: 1 1 30%; background: #f1f4f9; border-radius: 10px; padding: 10px 12px; font-size: 12pt; }
+  .need b { display: block; font-size: 13pt; }
+  .win { display: inline-block; font-family: "Segoe UI", sans-serif; background: #fff; border: 1px solid #999; padding: 1px 8px; border-radius: 4px; font-size: 11.5pt; }
+  table { border-collapse: collapse; width: 100%; font-size: 12pt; }
+  td, th { border: 1px solid #ccc; padding: 7px 9px; vertical-align: top; text-align: left; }
+  th { background: #eef1f6; }
+  .pb { break-before: page; }
+  .small { font-size: 10.5pt; color: #666; }
+  kbd { font-family: inherit; font-weight: 700; background: #eee; border: 1px solid #bbb; border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; }
+</style>
+</head>
+<body>
+
+<h1>Cómo reparar tu cámara BM Pro 2</h1>
+<p class="sub">Para cámaras que no encienden, que se quedan reiniciando o que dejaron de verse en el monitor.
+No hace falta saber nada de computación: solo sigue los pasos en orden.</p>
+
+<div class="need">
+  <div><b>💻 Un PC con Windows</b>Windows 10 u 11.</div>
+  <div><b>🔌 Un cable USB de datos</b>Algunos cables solo cargan y no sirven. Si no funciona, prueba otro cable.</div>
+  <div><b>📷 La cámara</b>El monitor (la pantalla) no hace falta.</div>
+</div>
+
+<div class="box ok"><b>Tranquilidad:</b> el programa no borra el emparejamiento con el monitor. Si la cámara tiene otro
+software distinto, el programa lo detecta y <b>no toca nada</b>.</div>
+
+<h2>Antes de empezar: abrir el programa</h2>
+
+<div class="step"><div class="num">1</div><div class="txt">
+  <b>Descomprime el ZIP.</b> Haz clic derecho sobre el archivo ZIP → <span class="win">Extraer todo...</span> → <span class="win">Extraer</span>.
+  Se abre una carpeta con este instructivo y el programa.
+</div></div>
+
+<div class="step"><div class="num">2</div><div class="txt">
+  Haz doble clic en <b>«Reparador de camaras BM Pro 2»</b> (el ícono de programa).
+</div></div>
+
+<div class="step"><div class="num">3</div><div class="txt">
+  <b>Si Windows muestra un aviso azul «Windows protegió su PC»:</b> es normal en programas pequeños que no son de una gran
+  empresa. Haz clic en <span class="win"><u>Más información</u></span> y luego en <span class="win">Ejecutar de todas formas</span>.
+  <br><span class="small">Si el antivirus pregunta, elige «Permitir». Si Windows dice que el programa fue bloqueado sin dejar ejecutarlo,
+  mira «Problemas frecuentes» al final.</span>
+</div></div>
+
+<p>Se abre esta ventana:</p>
+<img class="shot" src="capturas/none.png" alt="Ventana del programa sin cámara conectada">
+
+<h2>A. Reparar la cámara (lo normal)</h2>
+
+<div class="step"><div class="num">1</div><div class="txt">
+  Con el programa abierto, <b>conecta la cámara al PC con el cable USB</b>. <b>No toques ningún botón de la cámara.</b>
+</div></div>
+
+<div class="step"><div class="num">2</div><div class="txt">
+  Espera unos 30 segundos. Arriba, en verde, aparece <b>«Cámara detectada»</b> y el botón grande se pone verde:
+  <img class="shot" src="capturas/adb.png" alt="Cámara detectada">
+  <span class="small">Si pasa más de 1 minuto y sigue diciendo «Cámara no conectada», ve a la parte <b>B</b>.</span>
+</div></div>
+
+<div class="step"><div class="num">3</div><div class="txt">
+  Pulsa el botón verde <b>REPARAR CÁMARA</b>. Espera sin desconectar nada (menos de 1 minuto):
+  <img class="shot" src="capturas/trabajando.png" alt="Trabajando">
+</div></div>
+
+<div class="step"><div class="num">4</div><div class="txt">
+  Cuando abajo diga en verde <b>«LISTO: cámara reparada y protegida»</b>, desconecta la cámara. ¡Terminaste!
+  <img class="shot" src="capturas/listo.png" alt="Listo">
+  Para reparar otra cámara, conecta la siguiente y repite desde el paso 2.
+</div></div>
+
+<div class="box warn"><b>¿Dice «Se perdió la conexión» o «La cámara se reinició»?</b> Pasa con algunas cámaras dañadas que se
+reinician solas cada pocos segundos. <b>No hagas nada: déjala conectada.</b> El programa vuelve a intentarlo solo varias veces
+hasta terminar.
+<img class="shot" src="capturas/reintento.png" alt="Reintento automático" style="width:62%"></div>
+
+<h2>Opcional: el sonido se oye bajo o entrecortado</h2>
+<p>Con la cámara conectada y diciendo «Cámara detectada», pulsa el botón azul <b>MEJORAR AUDIO</b>. Sube el volumen del
+parlante de la cámara y la ganancia de su micrófono, y quita un filtro que cortaba los sonidos suaves. Tarda unos segundos;
+la cámara se reinicia sola y queda lista. Se puede pulsar aunque la cámara no tenga ninguna falla, y repetirlo no hace daño.
+Si la cámara tiene otra versión de software, el programa lo detecta y no cambia nada.</p>
+<p class="small">Con el micrófono más sensible se puede escuchar un poco más de ruido de fondo: es normal.
+Si el corte del sonido pasa solo cuando el monitor está muy lejos de la cámara, es el alcance de la señal: acerca el monitor.</p>
+
+<h2 class="b pb">B. La cámara no aparece (cámara «muerta»)</h2>
+<p>Si después de 1 minuto conectada sigue diciendo «Cámara no conectada», hay que ponerla en <b>modo recuperación</b>.
+Es fácil, pero hay que hacerlo rápido:</p>
+
+<div class="b">
+<div class="step"><div class="num">1</div><div class="txt">
+  <b>Desconecta</b> el cable USB de la cámara (deja el programa abierto).
+</div></div>
+
+<div class="step"><div class="num">2</div><div class="txt">
+  <b>Vuelve a conectarlo y enseguida</b> (en los primeros 3 segundos) <b>pulsa el botón de la cámara 5 veces seguidas</b>:
+  pulsar y soltar, pulsar y soltar… rápido. <b>No lo dejes apretado.</b>
+</div></div>
+
+<div class="step"><div class="num">3</div><div class="txt">
+  Arriba debe aparecer <b>«Cámara detectada en modo recuperación»</b>. Si no aparece en 10 segundos, repite desde el paso 1
+  (a veces sale al segundo o tercer intento).
+</div></div>
+
+<div class="step"><div class="num">4</div><div class="txt">
+  <b>Solo la primera vez en ese PC</b>, el botón grande se pone <b>naranja</b>: «INSTALAR DRIVER». Púlsalo.
+  <img class="shot" src="capturas/sindriver.png" alt="Instalar driver">
+  Windows pregunta <i>«¿Quieres permitir que esta aplicación haga cambios en el dispositivo?»</i> → responde <span class="win">Sí</span>.
+  En unos segundos el botón se pone verde.
+</div></div>
+
+<div class="step"><div class="num">5</div><div class="txt">
+  Pulsa el botón verde <b>REPARAR CÁMARA</b> y espera (1 a 2 minutos).
+  <img class="shot" src="capturas/fel.png" alt="Modo recuperación listo">
+</div></div>
+
+<div class="step"><div class="num">6</div><div class="txt">
+  Al terminar dice <b>«Paso 1 de 2 hecho»</b>. Ahora: <b>desconecta el cable, espera 5 segundos y vuelve a conectarlo SIN tocar
+  ningún botón.</b> Cuando la cámara arranque (unos 30 segundos), el programa termina solo y dice <b>«LISTO»</b> en verde.
+  <img class="shot" src="capturas/paso2.png" alt="Paso 2 de 2">
+</div></div>
+</div>
+
+<h2 class="d pb">Problemas frecuentes</h2>
+<table>
+  <tr><th style="width:38%">Qué pasa</th><th>Qué hacer</th></tr>
+  <tr><td>Nunca aparece «Cámara detectada» ni «modo recuperación»</td>
+      <td>Prueba <b>otro cable USB</b> (muchos cables solo cargan) y otro puerto USB del PC, mejor uno de atrás del PC si es de escritorio. No uses alargadores ni hubs.</td></tr>
+  <tr><td>Windows dice que bloqueó el programa y no aparece «Ejecutar de todas formas»</td>
+      <td>Algunos PC con Windows 11 tienen activado el «Control inteligente de aplicaciones», que no deja abrir programas que no son de empresas conocidas. Usa otro PC.</td></tr>
+  <tr><td>El antivirus borra o bloquea el programa</td>
+      <td>Pasa con programas pequeños que no son conocidos. Pide a quien te lo envió que te confirme que es el original y permítelo en el antivirus, o usa otro PC.</td></tr>
+  <tr><td>Dice «Hay más de una cámara conectada»</td>
+      <td>Conecta solo una cámara a la vez.</td></tr>
+  <tr><td>Dice «Esta cámara tiene un software distinto»</td>
+      <td>Este programa no sirve para esa cámara. No se modificó nada; la cámara queda igual que antes.</td></tr>
+  <tr><td>Dice «No se pudo terminar»</td>
+      <td>Prueba con otro cable y otro puerto y pulsa REPARAR otra vez (repetirlo no hace daño). Si sigue fallando, pulsa
+          «Abrir carpeta de registros», comprime esa carpeta en un ZIP y envíasela a quien te pasó el programa.</td></tr>
+  <tr><td>Cerré el programa o se desconectó a mitad</td>
+      <td>No pasa nada: vuelve a abrirlo y repite. El programa sigue desde donde quedó.</td></tr>
+  <tr><td>¿Tengo que volver a emparejar la cámara con el monitor?</td>
+      <td>No, el emparejamiento se mantiene.</td></tr>
+</table>
+
+<div class="box ok" style="margin-top:18px"><b>¿Qué hace el programa?</b> Estas cámaras a veces pierden un dato de su memoria
+y dejan de arrancar. El programa compara la memoria con el original, corrige solo lo dañado y deja una copia de seguridad
+dentro de la cámara para que, si vuelve a pasar, <b>se repare sola</b> (también la parte de arranque, para que no vuelva a
+quedar «muerta»). Después de la reparación la cámara tarda unos segundos
+más en encender: es normal.</div>
+
+<p class="small">En la carpeta «Documentos\ReparadorCamarasV821» del PC queda un registro de cada cámara reparada, con una copia
+de los datos propios de esa cámara. No hace falta abrirla; sirve por si algo falla.</p>
+
+</body>
+</html>

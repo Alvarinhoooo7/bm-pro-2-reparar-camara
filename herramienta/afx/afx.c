@@ -6,7 +6,7 @@
  *            rootfs+usr y copias de private y env (llamar SOLO con la flash verificada contra el firmware)
  *   check    revisa todo y dice que esta danado (no escribe)
  *   repair   corrige: 1 bit por CRC (instantaneo), si no, paridad o copia; rehace copias/paridad danadas
- *   refresh N  reescribe N bloques (rotando) con sus mismos datos para "recargar" las celdas
+ *   refresh N  reescribe N bloques (rotando) con sus mismos datos para "recargar" las celdas (incluye uboot desde afx 2)
  *
  * Mapa (ver README): mtd0 uboot 5 blq, mtd1 private 1, mtd2 env 1, mtd3 boot 43, mtd4 riscv0 9,
  * mtd5 rootfs (46 usados), mtd6 extend/usr (40 usados), mtd7 extend_backup:
@@ -47,7 +47,7 @@
 #define BAK_PRIV 52
 #define BAK_ENV 53
 #define BAK_PAR 54
-#define AFX_VER "afx 1"
+#define AFX_VER "afx 2"     /* 2: refresh incluye uboot */
 
 /* ------------------------------------------------------------------ regiones */
 enum { K_ONEBIT, K_DYN, K_ENV, K_PAIR, K_PARITY, K_BAK };
@@ -467,9 +467,13 @@ static int cmd_refresh(int n)
     if (man_load()) { logm("ERROR: no hay manifiesto"); return 1; }
     int list_rg[256], list_b[256], tot = 0;
     for (int r = 0; r < NREG; r++) {
-        /* uboot nunca se reescribe por rutina; private y env tampoco (la app podria estar escribiendolos):
-           se refrescan sus copias y, si pierden un bit, repair los restaura */
-        if (r == RG_UBOOT || r == RG_PRIV || r == RG_ENV) continue;
+        /* private y env no se reescriben por rutina (la app podria estar escribiendolos): se refrescan sus
+           copias y, si pierden un bit, repair los restaura.
+           afx 2: uboot SI se refresca (2026-12-09: una camara murio por 1 bit perdido en U-Boot -> sin U-Boot no
+           hay FEL por boton). Solo bloques sanos segun el manifiesto. No tiene copia en la camara: un corte de
+           luz justo durante su escritura (~1 s por bloque cada ~26 dias) deja: bloque 0 (BOOT0) -> el BROM entra
+           solo en FEL y el reparador lo restaura; bloques 1-4 -> FEL forzado por hardware (uart/README.md). */
+        if (r == RG_PRIV || r == RG_ENV) continue;
         for (int b = 0; b < R[r].nblk; b++) if (E[r][b].have) { list_rg[tot] = r; list_b[tot] = b; tot++; }
     }
     int idx = 0; FILE *s = fopen(g_state, "r");

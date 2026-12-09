@@ -234,7 +234,7 @@ bloque de 64 KB, generado con `afx init` cuando la flash está verificada contra
 | `boot`, `riscv0` y sus copias | 1 bit, o desde la otra copia (bloque a bloque) |
 | `private` | Copia en `extend_backup` 52. Si difiere en **1 bit 0→1** = daño → se restaura; si no = cambio legítimo (re-emparejar) → se actualiza la copia |
 | `env` | Copia en `extend_backup` 53. Si su CRC es inválido → se restaura; si es válido y distinto → se actualiza la copia |
-| `uboot` (boot0) | Solo corrección de 1 bit (puede cambiar legítimamente: nunca se restaura entero ni se refresca) |
+| `uboot` (boot0) | Corrección de 1 bit y, desde **afx 2**, también **refresco** (solo bloques sanos según el manifiesto). No se restaura entero desde la cámara (no hay copia); el .exe sí lo restaura contra `uboot_ref.bin` |
 | Paridad | 1 bit, o se recalcula desde los datos sanos |
 
 - **Refresco preventivo:** reescribe 2 bloques cada 6 h con sus mismos datos (toda la flash en ~26 días) para recargar las
@@ -243,7 +243,7 @@ bloque de 64 KB, generado con `afx init` cuando la flash está verificada contra
 - Si el daño impide arrancar Linux (por ejemplo, en `/init`), afx no llegaría a correr desde `S00autofix` (prueba 30): para eso
   está el **modo rescate** de la capa 1, que arranca afx directamente como proceso 1 (pruebas 34-39).
 - Códigos de salida: 0 OK, 1 error, 2 reparado y hace falta reiniciar, 3 daños no reparables, 4 (`check`) daños reparables.
-- Pruebas en el PC: `python pruebas/test_afx.py` (20 casos sobre la imagen real, incluido el caso de la cámara 89a17d3).
+- Pruebas en el PC: `python pruebas/test_afx.py` (22 casos sobre la imagen real, incluido el caso de la cámara 89a17d3 y el refresco de uboot).
 - Compilar: `vendor\zig\zig.exe cc -target riscv32-linux-musl -static -O2 -s -o herramienta\afx\afx herramienta\afx\afx.c`
   (y `zig cc -O2 -o afx_pc.exe afx.c` para las pruebas en el PC). Zig 0.17.1 portable: https://ziglang.org/download/
 
@@ -390,6 +390,20 @@ Log UART (pruebas 24-40): `logs/uart/COM15_2026-11-23_afx_y_fel.log`.
 | 40 | .exe en modo normal (bootdelay=0) + diagnóstico | "Camara sana y protegida", afx OK; `boot complete` a los ~19 s |
 | 41 | El usuario vuelve a **emparejar la placa con su monitor** (con la protección completa instalada) | **Funciona todo perfecto** (confirmado por el usuario). Re-emparejar cambia `private` de forma legítima: afx debería actualizar su copia y no revertirlo (ver pendiente en §11) |
 
+### 2026-12-09 — Cámara "muerta de verdad" (U-Boot) y cobertura de uboot
+
+| # | Prueba | Resultado |
+|---|---|---|
+| 42 | Cámara sin ADB ni FEL por botón; UART | BOOT0 OK (DRAM 64 MB) → `u-boot-lzma ... lzmaBuffToBuffDecompress returned 1` → `Jump to OpenSBI ... uboot_base = 0x0` → `sbi_emulate_csr_read: invalid csr_num=0x300` en bucle |
+| 43 | **FEL forzado**: pata 2 (DO) de la BY25Q128 a GND al conectar el USB, soltar a los ~2 s | El BROM entra en FEL (`AWUSBFEX ID=0x00188200(V821)`) |
+| 44 | `FIX_BM/flash/reparar_uboot.py` | 1 bit en U-Boot: `0x018B80` 0x29→0x2D; bloque 0x10000 reescrito y verificado. Luego .exe FEL + ADB: arranca, protegida |
+| 45 | Comparar uboot de 2 cámaras | Iguales salvo 6 bytes en 0xB208–0xB238 (zona propia 0xB000–0xC000) → `uboot_ref.bin` |
+| 46 | .exe con región `uboot` (con `xfel_falso` sobre imagen real) | Detecta y corrige el bit real de U-Boot y un bit en BOOT0 (bloque 0); la zona propia queda intacta |
+| 47 | afx 2 (`refresh` incluye uboot) | `test_afx.py` 22/22 OK (refresca uboot 0–4, nunca private/env, omite uboot dañado) |
+| 48 | Cámara `2c000c3c14010982113` en bucle de reinicio (~30 s): `SQUASHFS error ... block d18a2` → watchdog | .exe nuevo por ADB, **1er intento, 20 s**: 1 bit en rootfs (`0x049C228` 0x52→0xD2) corregido; lee `uboot` por ADB (OK, = `uboot_ref.bin`: 3.ª cámara que coincide); afx 2 instalado. Tras reiniciar: estable, 0 errores SQUASHFS |
+| 49 | `mtd0` por ADB | flags `0xc00` (escribible) |
+| 50 | **afx 2 `refresh 5`** en la cámara (los 5 bloques de uboot) | ~1 s en total; md5 de `/dev/mtd0` idéntico antes y después; `afx check` OK; **reinicio OK** con el U-Boot reescrito |
+
 ---
 
 ## 9. Callejones sin salida (NO repetir)
@@ -458,8 +472,13 @@ Desinstalar la protección a mano (dejarla como de fábrica): escribir el env or
 - [ ] **Bits en el DTB** (final de `boot`, 0x294000–0x2A3000, ~2 % del kernel): U-Boot carga el DTB desde la partición
   dañada antes del script → Linux se cuelga. Se repara con el .exe (FEL). Idea: usar `set_working_fdt` / `fdt` con el DTB
   de la copia.
-- [ ] **uboot (boot0/U-Boot)**: afx corrige 1 bit, pero si el daño impide arrancar U-Boot no hay nada que lo detecte:
-  sin U-Boot no hay pulsaciones para FEL. Habría que ver si el BROM entra solo en FEL cuando boot0 es inválido.
+- [x] **uboot (boot0/U-Boot)** (2026-12-09): una cámara real murió por 1 bit en U-Boot (`0x018B80`, 0x29→0x2D): BOOT0
+  `lzmaBuffToBuffDecompress returned 1` → OpenSBI salta a 0 → `invalid csr_num=0x300` en bucle; sin U-Boot no hay FEL
+  por botón. Se recuperó con **FEL forzado** (pata 2 DO de la flash a GND al conectar el USB: el BROM **sí entra solo en
+  FEL cuando no puede leer BOOT0**) + `FIX_BM/flash/reparar_uboot.py`. Ahora: el .exe diagnostica y repara `uboot` contra
+  `uboot_ref.bin` (igual en todas las cámaras salvo 0xB000–0xC000, propia de cada una, que nunca se toca) y **afx 2
+  refresca uboot**. Queda: un corte de luz durante el refresco de los bloques 1–4 (~1 s cada ~26 días) obligaría al FEL
+  forzado (abrir la cámara: memoria en la placa superior). Procedimiento: `FIX_BM/uart/README.md`.
 - [ ] **Mejora barata:** que la capa U-Boot también se desactive con OTA pendiente (`run af_s_${extend_partition}${swu_mode} ...`).
   Hoy solo mira `extend_partition`. Si alguna vez se usa OTA en estas cámaras, revisar antes.
 - [ ] Si la app o un "reset de fábrica" borra el overlay (`rootfs_data`), se pierden `S00autofix` y afx: la capa U-Boot

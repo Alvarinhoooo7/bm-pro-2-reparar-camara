@@ -32,3 +32,7 @@ herramienta/afx/afx_pc.exe
 pruebas/tx.txt
 pruebas/uart.log
 pruebas/stop.flag
+
+# Binario compilado del stream de prueba y cache de Python
+pruebas/wifi_stream/vstream
+__pycache__/
